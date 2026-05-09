@@ -224,18 +224,33 @@ createApp({
     async function extractUrl() {
       if (!url.value.trim()) return;
       loading.value = true;
-      progressText.value = '正在下载...';
+      progressText.value = '提交中...';
       result.value = null;
       try {
         const resp = await fetch('/api/extract', {
           method: 'POST',
           headers: {'Content-Type': 'application/x-www-form-urlencoded'},
           body: 'source=url&url=' + encodeURIComponent(url.value.trim()),
-          signal: AbortSignal.timeout(300000), // 5分钟超时
         });
         const data = await resp.json();
-        if (data.error) throw new Error(data.error);
-        result.value = data;
+        if (data.status !== 'started') throw new Error(data.error || '启动失败');
+        const taskId = data.task_id;
+        // 轮询进度
+        let done = false;
+        while (!done) {
+          await new Promise(r => setTimeout(r, 1500));
+          const presp = await fetch('/api/progress/' + taskId);
+          const pdata = await presp.json();
+          if (pdata.message) progressText.value = pdata.message;
+          if (pdata.percent >= 100 || pdata.percent === -1) {
+            done = true;
+          }
+        }
+        // 拿结果
+        const rresp = await fetch('/api/result/' + taskId);
+        const resultData = await rresp.json();
+        if (resultData.error) throw new Error(resultData.error);
+        result.value = resultData;
         progressText.value = '✅ 完成';
       } catch (e) {
         progressText.value = '❌ ' + e.message;

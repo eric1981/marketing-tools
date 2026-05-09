@@ -8,6 +8,7 @@ import uuid
 import shutil
 import tempfile
 import subprocess
+import threading
 from pathlib import Path
 from flask import Flask, request, jsonify, send_from_directory
 
@@ -82,59 +83,206 @@ def transcribe(audio_path):
 
 
 def get_ytdlp_cookies():
-    """查找可用的 cookie 文件并转为 Netscape 格式"""
-    import glob
-    # 搜索可能的 cookie 文件
-    candidates = list(Path(os.path.expanduser('~/social-monitor/social-auto-upload/cookies')).glob('douyin_*.json'))
-    if not candidates:
-        return None
-
-    cookie_path = DATA_DIR / 'cookies_douyin.txt'
-    # 检查缓存是否过期
-    if cookie_path.exists() and (os.path.getmtime(candidates[0]) < os.path.getmtime(cookie_path)):
-        return str(cookie_path)
-
-    with open(candidates[0]) as f:
-        data = json.load(f)
-    cookies = data.get('cookies', [])
-
-    netscape = []
-    for c in cookies:
-        domain = c.get('domain', '')
-        if 'douyin.com' not in domain and 'bytedance' not in domain:
-            continue
-        if not domain.startswith('.'):
-            domain = '.' + domain
-        secure = 'TRUE' if c.get('secure', False) else 'FALSE'
-        name = c.get('name', '')
-        value = c.get('value', '')
-        path = c.get('path', '/')
-        expiry = c.get('expires', 0)
-        if expiry <= 0:
-            expiry = 4102444800
-        netscape.append(f'{domain}\tTRUE\t{path}\t{secure}\t{expiry}\t{name}\t{value}')
-
-    with open(cookie_path, 'w') as f:
-        f.write('# Netscape HTTP Cookie File\n' + '\n'.join(netscape) + '\n')
-    return str(cookie_path)
+    """查找可用的 cookie 文件，返回列表（多个平台 cookie 可叠用）"""
+    candidates = []
+    # YouTube cookie（支持 JSON 和 Netscape 格式）
+    yt_cookie_src = DATA_DIR / 'cookies_youtube.txt'
+    yt_cookie_netscape = DATA_DIR / 'cookies_youtube_netscape.txt'
+    if yt_cookie_src.exists():
+        # 检查是不是 JSON 格式
+        try:
+            with open(yt_cookie_src) as f:
+                first = f.read(100).strip()
+            if first.startswith('[') or first.startswith('{'):
+                # JSON 格式 → 转 Netscape
+                with open(yt_cookie_src) as f:
+                    cookies = json.load(f)
+                if isinstance(cookies, dict):
+                    cookies = cookies.get('cookies', [])
+                netscape = ['# Netscape HTTP Cookie File']
+                for c in cookies:
+                    domain = c.get('domain', '')
+                    if not domain.startswith('.'):
+                        domain = '.' + domain
+                    secure = 'TRUE' if c.get('secure', False) else 'FALSE'
+                    name = c.get('name', '')
+                    value = c.get('value', '')
+                    path = c.get('path', '/')
+                    expiry = int(c.get('expirationDate', c.get('expires', 4102444800)))
+                    if expiry <= 0:
+                        expiry = 4102444800
+                    netscape.append(f'{domain}\tTRUE\t{path}\t{secure}\t{expiry}\t{name}\t{value}')
+                with open(yt_cookie_netscape, 'w') as f:
+                    f.write('\n'.join(netscape) + '\n')
+                candidates.append(str(yt_cookie_netscape))
+            else:
+                candidates.append(str(yt_cookie_src))
+        except:
+            candidates.append(str(yt_cookie_src))
+    # Douyin cookie（从 social-monitor 转换）
+    dy_cookie = DATA_DIR / 'cookies_douyin.txt'
+    if dy_cookie.exists():
+        candidates.append(str(dy_cookie))
+    elif not dy_cookie.exists():
+        # 尝试从 social-monitor 转换
+        dy_src = list(Path(os.path.expanduser('~/social-monitor/social-auto-upload/cookies')).glob('douyin_*.json'))
+        if dy_src:
+            try:
+                with open(dy_src[0]) as f:
+                    data = json.load(f)
+                cookies = data.get('cookies', [])
+                netscape = []
+                for c in cookies:
+                    domain = c.get('domain', '')
+                    if 'douyin.com' not in domain and 'bytedance' not in domain:
+                        continue
+                    if not domain.startswith('.'):
+                        domain = '.' + domain
+                    secure = 'TRUE' if c.get('secure', False) else 'FALSE'
+                    name = c.get('name', '')
+                    value = c.get('value', '')
+                    path = c.get('path', '/')
+                    expiry = c.get('expires', 0)
+                    if expiry <= 0:
+                        expiry = 4102444800
+                    netscape.append(f'{domain}\tTRUE\t{path}\t{secure}\t{expiry}\t{name}\t{value}')
+                with open(dy_cookie, 'w') as f:
+                    f.write('# Netscape HTTP Cookie File\n' + '\n'.join(netscape) + '\n')
+                candidates.append(str(dy_cookie))
+            except:
+                pass
+    return candidates if candidates else None
 
 
 def download_video(url, output_path):
-    """用 yt-dlp 下载视频（自动添加可用 cookie）"""
+    """用 yt-dlp 下载视频（先尝试本机，抖音走 Playwright 路线）"""
+    # 抖音特殊处理：用 Playwright 获取直链
+    if 'douyin.com' in url:
+        return download_douyin_video(url, output_path)
+    
     cmd = ['yt-dlp', '-f', 'best[ext=mp4]/best', '-o', output_path]
-    cookie_file = get_ytdlp_cookies()
-    if cookie_file:
-        cmd += ['--cookies', cookie_file]
+    cookie_files = get_ytdlp_cookies()
+    if cookie_files:
+        for cf in cookie_files:
+            cmd += ['--cookies', cf]
     cmd.append(url)
     try:
         subprocess.run(cmd, capture_output=True, timeout=600, check=True)
-        # yt-dlp 可能追加扩展名
         p = Path(output_path)
         for f in p.parent.glob(p.stem + ".*"):
             return str(f)
         return output_path
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"下载失败: {e.stderr.decode('utf-8', errors='replace')}")
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        # 本机失败，尝试 Windows 侧 yt-dlp
+        return download_video_windows(url, output_path)
+
+
+def download_video_windows(url, output_path):
+    """通过 Windows 侧 yt-dlp 下载（继承 Chrome 登录态）"""
+    win_out = str(Path(output_path).with_suffix(''))
+    # 通过 cmd.exe 调用 Windows Python 的 yt-dlp
+    cmd = [
+        'cmd.exe', '/c', 'python', '-m', 'yt_dlp',
+        '--cookies-from-browser', 'chrome',
+        '-f', 'best[ext=mp4]/best',
+        '-o', win_out,
+        url
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=600)
+        if result.returncode != 0:
+            err = result.stderr.decode('gbk', errors='replace')[:500]
+            raise RuntimeError(f"Windows 下载失败: {err}")
+        # 查找实际输出文件
+        out_dir = Path(output_path).parent
+        base = Path(output_path).stem
+        for f in out_dir.glob(base + ".*"):
+            return str(f)
+        # yt-dlp 在 Windows 上可能加了标题
+        for f in sorted(out_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if f.suffix in ['.mp4', '.webm', '.mkv']:
+                return str(f)
+        return output_path
+    except FileNotFoundError:
+        raise RuntimeError("Windows 侧 yt-dlp 不可用，请确保已安装: pip install yt-dlp")
+
+
+def download_douyin_video(url, output_path):
+    """通过 cmd.exe → Windows Playwright 获取抖音视频直链并下载"""
+    import shutil
+    # 写一个临时的 Python 脚本在 Windows 侧执行
+    page_url = url
+    script = (
+        'import asyncio, json, sys, os\n'
+        'sys.path.insert(0, r"C:\\Users\\NINGMEI\\Desktop\\social-monitor")\n'
+        'try:\n'
+        '    from patchright.async_api import async_playwright\n'
+        'except:\n'
+        '    from playwright.async_api import async_playwright\n'
+        '\n'
+        'async def get_video():\n'
+        '    cookie_file = r"C:\\Users\\NINGMEI\\Desktop\\social-monitor\\social-auto-upload\\cookies\\douyin_benxian1.json"\n'
+        '    async with async_playwright() as p:\n'
+        '        browser = await p.chromium.launch(headless=True)\n'
+        '        context = await browser.new_context(storage_state=cookie_file)\n'
+        '        page = await context.new_page()\n'
+        f'        await page.goto("{page_url}", wait_until="domcontentloaded")\n'
+        '        await page.wait_for_timeout(5000)\n'
+        '        video_src = await page.evaluate("""() => {\n'
+        '            const v = document.querySelector("video");\n'
+        '            if (v && v.src) return v.src;\n'
+        '            const s = document.querySelector("video source");\n'
+        '            if (s && s.src) return s.src;\n'
+        '            return "";\n'
+        '        }""")\n'
+        '        await browser.close()\n'
+        '        return video_src\n'
+        '\n'
+        'src = asyncio.run(get_video())\n'
+        'if src:\n'
+        '    print(src, flush=True)\n'
+        'else:\n'
+        '    print("ERROR: no video source found", flush=True)\n'
+        '    sys.exit(1)\n'
+    )
+    win_tmp = Path('/mnt/c/Users/NINGMEI/Desktop/social-monitor/tmp')
+    win_tmp.mkdir(parents=True, exist_ok=True)
+    script_path = win_tmp / f'dy_dl_{uuid.uuid4().hex[:8]}.py'
+    with open(script_path, 'w') as f:
+        f.write(script)
+    
+    try:
+        result = subprocess.run(
+            ['cmd.exe', '/c', 'python', str(script_path).replace('/mnt/c/', 'C:\\').replace('/', '\\')],
+            capture_output=True, text=False, timeout=60
+        )
+        if result.returncode != 0:
+            err = result.stderr.decode('gbk', errors='replace')[:300]
+            raise RuntimeError(f"抖音获取视频源失败: {err}")
+        
+        video_url = result.stdout.decode('utf-8', errors='replace').strip()
+        if not video_url or video_url.startswith('ERROR'):
+            raise RuntimeError("未获取到抖音视频源")
+        
+        # 用 requests 或 urllib 下载
+        import urllib.request
+        req = urllib.request.Request(video_url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Referer': 'https://www.douyin.com/',
+        })
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            with open(output_path, 'wb') as f:
+                shutil.copyfileobj(resp, f)
+        
+        # 如果没扩展名，补充 .mp4
+        if not Path(output_path).suffix:
+            mp4_path = output_path + '.mp4'
+            os.rename(output_path, mp4_path)
+            return mp4_path
+        return output_path
+    finally:
+        if script_path.exists():
+            os.unlink(script_path)
 
 
 # ── API ───────────────────────────────────────────
@@ -146,73 +294,105 @@ def index():
 
 @app.route('/api/extract', methods=['POST'])
 def api_extract():
-    """提取文本：支持本地文件或链接"""
+    """异步提取文本：立即返回 task_id，后台下载+转写"""
     task_id = str(uuid.uuid4())[:8]
     task_dir = OUTPUT_DIR / task_id
     os.makedirs(task_dir, exist_ok=True)
 
     source = request.form.get('source', 'file')
-    media_path = None
+    url = request.form.get('url', '')
     progress_path = task_dir / 'progress.json'
 
     def set_progress(msg, pct=0):
         with open(progress_path, 'w') as f:
             json.dump({'message': msg, 'percent': pct}, f)
 
-    try:
-        set_progress('准备中...', 0)
-        if source == 'url':
-            url = request.form.get('url', '')
-            if not url:
-                return jsonify({'error': '请输入链接'}), 400
-            temp_path = str(task_dir / 'download')
-            set_progress('正在下载...', 10)
-            dl_path = download_video(url, temp_path)
-            media_path = dl_path
-            src_label = f"链接: {url[:50]}"
-            set_progress('下载完成，提取音频中...', 40)
-        else:
+    def run_task():
+        try:
+            set_progress('准备中...', 0)
+            media_path = None
+            if source == 'url':
+                if not url:
+                    set_progress('错误: 请输入链接', -1)
+                    return
+                temp_path = str(task_dir / 'download')
+                set_progress('正在下载...', 10)
+                dl_path = download_video(url, temp_path)
+                media_path = dl_path
+                src_label = f"链接: {url[:50]}"
+                set_progress('下载完成，提取音频中...', 40)
+            else:
+                # 文件模式已由同步请求处理
+                set_progress('处理中...', 20)
+                return
+
+            audio_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
+            media_ext = Path(media_path).suffix.lower()
+
+            if media_ext in audio_exts:
+                audio_path = media_path
+            else:
+                audio_path = str(task_dir / 'audio.wav')
+                extract_audio(media_path, audio_path)
+                set_progress('音频提取完成，正在识别文字...', 60)
+
+            segments = transcribe(audio_path)
+            set_progress('识别完成', 90)
+            full_text = '\n'.join(s['text'] for s in segments)
+
+            result = {
+                'task_id': task_id,
+                'source': src_label,
+                'duration': round(segments[-1]['end'], 2) if segments else 0,
+                'segments': segments,
+                'full_text': full_text,
+                'segment_count': len(segments),
+            }
+            with open(task_dir / 'result.json', 'w', encoding='utf-8') as f:
+                json.dump(result, f, ensure_ascii=False)
+            set_progress('完成', 100)
+        except Exception as e:
+            set_progress(f'错误: {str(e)}', -1)
+
+    if source == 'url':
+        threading.Thread(target=run_task, daemon=True).start()
+        return jsonify({'task_id': task_id, 'status': 'started'})
+    else:
+        # 文件模式保持同步（文件已上传，直接处理）
+        try:
             file = request.files.get('file')
             if not file:
                 return jsonify({'error': '请上传文件'}), 400
             ext = Path(file.filename).suffix or '.mp4'
             save_path = str(task_dir / f'input{ext}')
             file.save(save_path)
-            media_path = save_path
-            src_label = f"文件: {file.filename}"
             set_progress('提取音频中...', 30)
 
-        audio_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
-        media_ext = Path(media_path).suffix.lower()
+            audio_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
+            if Path(save_path).suffix.lower() in audio_exts:
+                audio_path = save_path
+            else:
+                audio_path = str(task_dir / 'audio.wav')
+                extract_audio(save_path, audio_path)
+                set_progress('音频提取完成，正在识别文字...', 60)
 
-        if media_ext in audio_exts:
-            audio_path = media_path
-        else:
-            audio_path = str(task_dir / 'audio.wav')
-            extract_audio(media_path, audio_path)
-            set_progress('音频提取完成，正在识别文字...', 60)
-
-        segments = transcribe(audio_path)
-        set_progress('识别完成', 90)
-        full_text = '\n'.join(s['text'] for s in segments)
-
-        result = {
-            'task_id': task_id,
-            'source': src_label,
-            'duration': round(segments[-1]['end'], 2) if segments else 0,
-            'segments': segments,
-            'full_text': full_text,
-            'segment_count': len(segments),
-        }
-        with open(task_dir / 'result.json', 'w', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False)
-        set_progress('完成', 100)
-
-        return jsonify(result)
-
-    except Exception as e:
-        set_progress(f'错误: {str(e)}', -1)
-        return jsonify({'error': str(e)}), 500
+            segments = transcribe(audio_path)
+            full_text = '\n'.join(s['text'] for s in segments)
+            result = {
+                'task_id': task_id,
+                'source': f"文件: {file.filename}",
+                'duration': round(segments[-1]['end'], 2) if segments else 0,
+                'segments': segments,
+                'full_text': full_text,
+                'segment_count': len(segments),
+            }
+            with open(task_dir / 'result.json', 'w', encoding='utf-8') as f:
+                json.dump(result, f, ensure_ascii=False)
+            set_progress('完成', 100)
+            return jsonify(result)
+        except Exception as e:
+            set_progress(f'错误: {str(e)}', -1)
+            return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/progress/<task_id>')
