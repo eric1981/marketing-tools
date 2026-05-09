@@ -81,9 +81,51 @@ def transcribe(audio_path):
     return result
 
 
+def get_ytdlp_cookies():
+    """查找可用的 cookie 文件并转为 Netscape 格式"""
+    import glob
+    # 搜索可能的 cookie 文件
+    candidates = list(Path(os.path.expanduser('~/social-monitor/social-auto-upload/cookies')).glob('douyin_*.json'))
+    if not candidates:
+        return None
+
+    cookie_path = DATA_DIR / 'cookies_douyin.txt'
+    # 检查缓存是否过期
+    if cookie_path.exists() and (os.path.getmtime(candidates[0]) < os.path.getmtime(cookie_path)):
+        return str(cookie_path)
+
+    with open(candidates[0]) as f:
+        data = json.load(f)
+    cookies = data.get('cookies', [])
+
+    netscape = []
+    for c in cookies:
+        domain = c.get('domain', '')
+        if 'douyin.com' not in domain and 'bytedance' not in domain:
+            continue
+        if not domain.startswith('.'):
+            domain = '.' + domain
+        secure = 'TRUE' if c.get('secure', False) else 'FALSE'
+        name = c.get('name', '')
+        value = c.get('value', '')
+        path = c.get('path', '/')
+        expiry = c.get('expires', 0)
+        if expiry <= 0:
+            expiry = 4102444800
+        netscape.append(f'{domain}\tTRUE\t{path}\t{secure}\t{expiry}\t{name}\t{value}')
+
+    with open(cookie_path, 'w') as f:
+        f.write('# Netscape HTTP Cookie File\n' + '\n'.join(netscape) + '\n')
+    return str(cookie_path)
+
+
 def download_video(url, output_path):
-    """用 yt-dlp 下载视频"""
-    cmd = ['yt-dlp', '-f', 'best[ext=mp4]/best', '-o', output_path, url]
+    """用 yt-dlp 下载视频（自动添加可用 cookie）"""
+    cmd = ['yt-dlp', '-f', 'best[ext=mp4]/best', '-o', output_path]
+    cookie_file = get_ytdlp_cookies()
+    if cookie_file:
+        cmd += ['--cookies', cookie_file]
+    cmd.append(url)
     try:
         subprocess.run(cmd, capture_output=True, timeout=600, check=True)
         # yt-dlp 可能追加扩展名
@@ -109,18 +151,26 @@ def api_extract():
     task_dir = OUTPUT_DIR / task_id
     os.makedirs(task_dir, exist_ok=True)
 
-    source = request.form.get('source', 'file')  # file | url
+    source = request.form.get('source', 'file')
     media_path = None
+    progress_path = task_dir / 'progress.json'
+
+    def set_progress(msg, pct=0):
+        with open(progress_path, 'w') as f:
+            json.dump({'message': msg, 'percent': pct}, f)
 
     try:
+        set_progress('准备中...', 0)
         if source == 'url':
             url = request.form.get('url', '')
             if not url:
                 return jsonify({'error': '请输入链接'}), 400
             temp_path = str(task_dir / 'download')
+            set_progress('正在下载...', 10)
             dl_path = download_video(url, temp_path)
             media_path = dl_path
             src_label = f"链接: {url[:50]}"
+            set_progress('下载完成，提取音频中...', 40)
         else:
             file = request.files.get('file')
             if not file:
@@ -130,8 +180,8 @@ def api_extract():
             file.save(save_path)
             media_path = save_path
             src_label = f"文件: {file.filename}"
+            set_progress('提取音频中...', 30)
 
-        # 判断是否需要转音频（视频才需要，音频直接转写）
         audio_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
         media_ext = Path(media_path).suffix.lower()
 
@@ -140,12 +190,12 @@ def api_extract():
         else:
             audio_path = str(task_dir / 'audio.wav')
             extract_audio(media_path, audio_path)
+            set_progress('音频提取完成，正在识别文字...', 60)
 
-        # 转写
         segments = transcribe(audio_path)
+        set_progress('识别完成', 90)
         full_text = '\n'.join(s['text'] for s in segments)
 
-        # 保存结果
         result = {
             'task_id': task_id,
             'source': src_label,
@@ -156,11 +206,22 @@ def api_extract():
         }
         with open(task_dir / 'result.json', 'w', encoding='utf-8') as f:
             json.dump(result, f, ensure_ascii=False)
+        set_progress('完成', 100)
 
         return jsonify(result)
 
     except Exception as e:
+        set_progress(f'错误: {str(e)}', -1)
         return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/progress/<task_id>')
+def api_progress(task_id):
+    progress_path = OUTPUT_DIR / task_id / 'progress.json'
+    if progress_path.exists():
+        with open(progress_path) as f:
+            return jsonify(json.load(f))
+    return jsonify({'message': '', 'percent': 0})
 
 
 @app.route('/api/result/<task_id>')

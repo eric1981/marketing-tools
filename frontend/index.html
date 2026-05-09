@@ -221,17 +221,18 @@ createApp({
       file.value = e.dataTransfer.files[0] || null;
     }
 
-    async function extractFile() {
-      if (!file.value) return;
+    async function extractUrl() {
+      if (!url.value.trim()) return;
       loading.value = true;
-      progressText.value = '上传中...';
+      progressText.value = '正在下载...';
       result.value = null;
       try {
-        const form = new FormData();
-        form.append('source', 'file');
-        form.append('file', file.value);
-        progressText.value = '正在处理...';
-        const resp = await fetch('/api/extract', { method: 'POST', body: form });
+        const resp = await fetch('/api/extract', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: 'source=url&url=' + encodeURIComponent(url.value.trim()),
+          signal: AbortSignal.timeout(300000), // 5分钟超时
+        });
         const data = await resp.json();
         if (data.error) throw new Error(data.error);
         result.value = data;
@@ -243,16 +244,15 @@ createApp({
       }
     }
 
-    async function extractUrl() {
-      if (!url.value.trim()) return;
+    async function extractFile() {
+      if (!file.value) return;
       loading.value = true;
-      progressText.value = '正在下载...';
+      progressText.value = '上传中...';
       result.value = null;
       try {
         const form = new FormData();
-        form.append('source', 'url');
-        form.append('url', url.value.trim());
-        progressText.value = '下载中，请稍候...';
+        form.append('source', 'file');
+        form.append('file', file.value);
         const resp = await fetch('/api/extract', { method: 'POST', body: form });
         const data = await resp.json();
         if (data.error) throw new Error(data.error);
