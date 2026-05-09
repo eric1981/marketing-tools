@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Media Text Extractor</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --primary: #ff385c;
+  --primary-active: #e00b41;
+  --ink: #222222;
+  --body: #3f3f3f;
+  --muted: #6a6a6a;
+  --muted-soft: #929292;
+  --hairline: #dddddd;
+  --hairline-soft: #ebebeb;
+  --canvas: #ffffff;
+  --surface-soft: #f7f7f7;
+  --surface-strong: #f2f2f2;
+  --on-primary: #ffffff;
+  --rounded-sm: 8px;
+  --rounded-md: 14px;
+  --rounded-lg: 20px;
+  --rounded-full: 9999px;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 12px;
+  --space-base: 16px; --space-lg: 24px; --space-xl: 32px; --space-xxl: 48px;
+  --font: 'Inter', -apple-system, system-ui, sans-serif;
+  --shadow-card: rgba(0,0,0,0.02) 0 0 0 1px, rgba(0,0,0,0.04) 0 2px 6px, rgba(0,0,0,0.1) 0 4px 8px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: var(--font); background: var(--canvas); color: var(--ink); font-size: 14px; line-height: 1.43; }
+.app { max-width: 900px; margin: 0 auto; padding: var(--space-lg); }
+.top-nav { display: flex; align-items: center; height: 64px; border-bottom: 1px solid var(--hairline-soft); margin-bottom: var(--space-xl); gap: var(--space-lg); }
+.top-nav .logo { font-size: 20px; font-weight: 600; color: var(--primary); letter-spacing: -0.3px; }
+.top-nav .logo span { color: var(--ink); }
+.top-nav .nav-right { margin-left: auto; display: flex; gap: var(--space-md); align-items: center; }
+
+/* ── Upload Zone ──────────────────────────────── */
+.upload-zone {
+  border: 2px dashed var(--hairline);
+  border-radius: var(--rounded-md);
+  padding: var(--space-xxl);
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s;
+  margin-bottom: var(--space-lg);
+}
+.upload-zone:hover, .upload-zone.dragover { border-color: var(--primary); background: #fff5f7; }
+.upload-zone .icon { font-size: 48px; margin-bottom: var(--space-base); }
+.upload-zone .text { font-size: 16px; font-weight: 500; color: var(--body); }
+.upload-zone .hint { font-size: 13px; color: var(--muted-soft); margin-top: var(--space-sm); }
+
+/* ── URL Input ────────────────────────────────── */
+.url-row { display: flex; gap: var(--space-sm); margin-bottom: var(--space-lg); }
+.url-row input {
+  flex: 1; height: 48px; padding: 0 var(--space-base);
+  border: 1px solid var(--hairline); border-radius: var(--rounded-sm);
+  font-size: 14px; font-family: var(--font); outline: none;
+}
+.url-row input:focus { border-color: var(--ink); }
+.btn {
+  height: 48px; padding: 0 24px; border-radius: var(--rounded-sm);
+  font-size: 14px; font-weight: 500; font-family: var(--font);
+  border: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary { background: var(--primary); color: var(--on-primary); }
+.btn-secondary { background: var(--surface-soft); color: var(--ink); border: 1px solid var(--hairline); }
+
+/* ── Progress ─────────────────────────────────── */
+.progress-bar {
+  background: var(--surface-soft); border-radius: var(--rounded-md);
+  padding: var(--space-lg); margin-bottom: var(--space-lg);
+  display: flex; align-items: center; gap: var(--space-base);
+}
+.spinner {
+  width: 24px; height: 24px; border: 3px solid var(--hairline);
+  border-top-color: var(--primary); border-radius: 50%;
+  animation: spin 0.7s linear infinite; flex-shrink: 0;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.progress-text { font-size: 14px; color: var(--muted); }
+
+/* ── Result ───────────────────────────────────── */
+.result-card {
+  background: var(--surface-soft); border-radius: var(--rounded-md);
+  padding: var(--space-lg); margin-bottom: var(--space-base);
+}
+.result-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-sm); }
+.result-header .title { font-size: 16px; font-weight: 600; }
+.result-header .meta { font-size: 12px; color: var(--muted-soft); }
+.result-text {
+  background: var(--canvas); border-radius: var(--rounded-sm);
+  padding: var(--space-base); font-size: 14px; line-height: 1.6;
+  max-height: 400px; overflow-y: auto; white-space: pre-wrap;
+  border: 1px solid var(--hairline-soft);
+}
+.segment-count { font-size: 12px; color: var(--muted-soft); margin-top: var(--space-sm); }
+.copy-btn { font-size: 12px; color: var(--primary); cursor: pointer; background: none; border: none; }
+
+/* ── Segment List ─────────────────────────────── */
+.segment-item {
+  padding: var(--space-sm) var(--space-base);
+  border-bottom: 1px solid var(--hairline-soft);
+  display: flex; gap: var(--space-base);
+}
+.segment-item:last-child { border-bottom: none; }
+.segment-time {
+  font-size: 12px; color: var(--muted-soft); font-family: monospace;
+  white-space: nowrap; padding-top: 2px; min-width: 80px;
+}
+.segment-text { font-size: 14px; line-height: 1.5; }
+
+/* ── Tab Switch ───────────────────────────────── */
+.tab-bar { display: flex; gap: var(--space-sm); margin-bottom: var(--space-lg); }
+.tab { padding: 8px 20px; border-radius: var(--rounded-full); font-size: 14px; font-weight: 500; cursor: pointer; background: var(--canvas); border: 1px solid var(--hairline); color: var(--muted); }
+.tab.active { background: var(--ink); color: var(--on-primary); border-color: var(--ink); }
+
+/* ── Empty ────────────────────────────────────── */
+.empty { text-align: center; padding: var(--space-xxl); color: var(--muted); }
+.empty .icon { font-size: 48px; margin-bottom: var(--space-base); }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <nav class="top-nav">
+    <div class="logo">🎤 <span>Media Text Extractor</span></div>
+    <div class="nav-right">
+      <span style="font-size:12px;color:var(--muted-soft);">v1.0</span>
+    </div>
+  </nav>
+
+  <!-- Tab: 上传文件 / 链接 -->
+  <div class="tab-bar">
+    <span class="tab" :class="{active: tab==='file'}" @click="tab='file'">📁 上传文件</span>
+    <span class="tab" :class="{active: tab==='url'}" @click="tab='url'">🔗 链接下载</span>
+  </div>
+
+  <!-- 上传文件模式 -->
+  <div v-if="tab==='file'">
+    <div class="upload-zone" @click="$refs.fileInput.click()" @dragover.prevent="dragover=true" @dragleave="dragover=false" @drop.prevent="onDrop" :class="{dragover}">
+      <div class="icon">📂</div>
+      <div class="text">{{ file ? file.name : '点击或拖拽文件到此处' }}</div>
+      <div class="hint">支持 mp4, mov, avi, mp3, wav, m4a, ogg, flac, aac</div>
+    </div>
+    <input ref="fileInput" type="file" accept="video/*,audio/*" style="display:none" @change="onFileSelect">
+    <button class="btn btn-primary" @click="extractFile" :disabled="!file || loading" style="width:100%">
+      <span v-if="loading" class="spinner" style="width:16px;height:16px;border-width:2px;"></span>
+      <span v-else>🚀 提取文本</span>
+    </button>
+  </div>
+
+  <!-- 链接模式 -->
+  <div v-else>
+    <div class="url-row">
+      <input v-model="url" placeholder="粘贴视频/音频链接，如 https://www.douyin.com/video/xxx" @keyup.enter="extractUrl">
+      <button class="btn btn-primary" @click="extractUrl" :disabled="!url.trim() || loading">
+        <span v-if="loading" class="spinner" style="width:16px;height:16px;border-width:2px;"></span>
+        <span v-else>⬇ 下载并提取</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 进度 -->
+  <div v-if="loading" class="progress-bar">
+    <div class="spinner"></div>
+    <div class="progress-text">{{ progressText }}</div>
+  </div>
+
+  <!-- 结果 -->
+  <div v-if="result" class="result-card">
+    <div class="result-header">
+      <div class="title">📝 提取结果</div>
+      <div class="meta">来源: {{ result.source }} | 时长: {{ formatDuration(result.duration) }} | {{ result.segment_count }} 段</div>
+    </div>
+    <div class="result-text">{{ result.full_text }}</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:var(--space-sm);">
+      <div class="segment-count">点击段落可查看时间戳</div>
+      <button class="copy-btn" @click="copyText">📋 复制全文</button>
+    </div>
+  </div>
+
+  <!-- 按时间轴查看 -->
+  <div v-if="result && result.segments && result.segments.length > 0" class="result-card" style="margin-top:0;">
+    <div class="result-header">
+      <div class="title">⏱ 时间轴</div>
+    </div>
+    <div v-for="(seg, i) in result.segments" :key="i" class="segment-item">
+      <div class="segment-time">{{ formatTime(seg.start) }} → {{ formatTime(seg.end) }}</div>
+      <div class="segment-text">{{ seg.text }}</div>
+    </div>
+  </div>
+
+  <!-- 空状态 -->
+  <div v-if="!loading && !result" class="empty">
+    <div class="icon">🎬</div>
+    <div>上传视频/音频文件或粘贴链接，即可自动提取文字</div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const { createApp, ref } = Vue;
+createApp({
+  setup() {
+    const tab = ref('file');
+    const file = ref(null);
+    const url = ref('');
+    const loading = ref(false);
+    const progressText = ref('');
+    const result = ref(null);
+    const dragover = ref(false);
+
+    function onFileSelect(e) {
+      file.value = e.target.files[0] || null;
+    }
+    function onDrop(e) {
+      dragover.value = false;
+      file.value = e.dataTransfer.files[0] || null;
+    }
+
+    async function extractFile() {
+      if (!file.value) return;
+      loading.value = true;
+      progressText.value = '上传中...';
+      result.value = null;
+      try {
+        const form = new FormData();
+        form.append('source', 'file');
+        form.append('file', file.value);
+        progressText.value = '正在处理...';
+        const resp = await fetch('/api/extract', { method: 'POST', body: form });
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        result.value = data;
+        progressText.value = '✅ 完成';
+      } catch (e) {
+        progressText.value = '❌ ' + e.message;
+      } finally {
+        loading.value = false;
+      }
+    }
+
+    async function extractUrl() {
+      if (!url.value.trim()) return;
+      loading.value = true;
+      progressText.value = '正在下载...';
+      result.value = null;
+      try {
+        const form = new FormData();
+        form.append('source', 'url');
+        form.append('url', url.value.trim());
+        progressText.value = '下载中，请稍候...';
+        const resp = await fetch('/api/extract', { method: 'POST', body: form });
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        result.value = data;
+        progressText.value = '✅ 完成';
+      } catch (e) {
+        progressText.value = '❌ ' + e.message;
+      } finally {
+        loading.value = false;
+      }
+    }
+
+    function formatTime(s) {
+      const m = Math.floor(s / 60);
+      const sec = Math.floor(s % 60);
+      return `${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
+    }
+    function formatDuration(s) {
+      if (!s) return '0s';
+      const m = Math.floor(s / 60);
+      const sec = Math.floor(s % 60);
+      return m > 0 ? `${m}m${sec}s` : `${sec}s`;
+    }
+    async function copyText() {
+      if (!result.value) return;
+      try {
+        await navigator.clipboard.writeText(result.value.full_text);
+        alert('已复制到剪贴板');
+      } catch {
+        alert('复制失败');
+      }
+    }
+
+    return { tab, file, url, loading, progressText, result, dragover,
+             onFileSelect, onDrop, extractFile, extractUrl,
+             formatTime, formatDuration, copyText };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
