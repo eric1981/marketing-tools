@@ -1,0 +1,15 @@
+# Marketing Tools — 视频/音频文本提取工具
+# 完全在 WSL 内运行，不需要 Windows 侧脚本
+#
+# 额外依赖（不在 pip 中）：
+#   - ffmpeg: 下载静态二进制到 ~/.local/bin/ffmpeg
+#     (自动从 github.com/BtbN/FFmpeg-Builds/releases 下载)
+#
+# 抖音链接下载特殊说明：
+#   yt-dlp 可下载大多数平台视频。抖音链接会尝试 WSL 侧 yt-dlp 直下，
+#   失败时 fallback 到 Windows 侧 Playwright → 获取直链下载。
+#   Windows fallback 不是必须的——youtubedl 格式的抖音链接也能在 WSL 侧正常下载。
+#
+flask>=3.0
+faster-whisper>=1.0
+yt-dlp>=2025

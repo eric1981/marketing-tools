@@ -223,6 +223,12 @@ createApp({
 
     async function extractUrl() {
       if (!url.value.trim()) return;
+      // 从整段分享文案中提取真实链接（抖音、快手等平台分享文案带很多前缀后缀）
+      let rawUrl = url.value.trim();
+      const urlMatch = rawUrl.match(/https?:\/\/[^\s"'》）)]+/);
+      if (urlMatch) {
+        rawUrl = urlMatch[0];
+      }
       loading.value = true;
       progressText.value = '提交中...';
       result.value = null;
@@ -230,7 +236,7 @@ createApp({
         const resp = await fetch('/api/extract', {
           method: 'POST',
           headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-          body: 'source=url&url=' + encodeURIComponent(url.value.trim()),
+          body: 'source=url&url=' + encodeURIComponent(rawUrl),
         });
         const data = await resp.json();
         if (data.status !== 'started') throw new Error(data.error || '启动失败');
